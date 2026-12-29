@@ -1,0 +1,55 @@
+name: Scratch validation workflow
+on: {push: {branches: [validate-cleaners]}}
+permissions: {contents: read}
+jobs:
+  js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: "22"}
+      - run: |
+          cd frontend; corepack enable; (yarn install --frozen-lockfile --ignore-scripts || npm i -g yarn && yarn install --frozen-lockfile --ignore-scripts) 2>&1 | tail -3
+          cat > static/__tests__/dtale/create/zz-test.ts <<'E'
+          import { buildCleaningCode } from '../../../popups/create/codeSnippets';
+          it('writes', () => { for (const c of ['hidden_chars','space_vals_to_empty']) require('fs').writeFileSync(`/tmp/${c}.py`, (buildCleaningCode({col:'foo',cleaners:[c]} as any) as string[]).join('\n')); });
+          E
+          set +e; echo "== jest"
+          CI=true node config/test.js zz-test codeSnippets-test cleaning-test 2>&1 | tail -45; rm static/__tests__/dtale/create/zz-test.ts
+          echo "== prettier"; npx prettier --config prettier.config.js --check static/popups/create/codeSnippets.ts static/__tests__/dtale/create/codeSnippets-test.ts static/translations/*.json
+          echo "== eslint"; npx eslint static/popups/create/codeSnippets.ts static/__tests__/dtale/create/codeSnippets-test.ts; echo "eslint rc $?"
+          echo "== tsc"; timeout 400 npx tsc --noEmit -p . 2>&1 | grep -iE 'codeSnippets|error' | head
+          echo "== exported snippet"; cat /tmp/hidden_chars.py; echo; pip install -q pandas pyarrow; cd ..; python .validation/snip.py
+  py:
+    strategy: {fail-fast: false, matrix: {include: [
+      {py: "3.12", pd: "pandas>=3 pyarrow"}, {py: "3.12", pd: "pandas>=3"}, {py: "3.11", pd: "pandas==2.3.3 pyarrow"}, {py: "3.9", pd: "pandas==1.5.3 numpy<2"}, {py: "3.8", pd: "pandas==1.1.5 numpy<1.24"}]}}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false, fetch-depth: 3}
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.py }}"}
+      - run: |
+          set +e
+          pip install -q -e ".[tests]" "setuptools<80" 2>&1 | tail -3
+          echo ${{ matrix.pd }} | grep -q pyarrow || pip uninstall -q -y pyarrow
+          pip install -q $(echo '${{ matrix.pd }}') 2>&1 | tail -3
+          echo "== py ${{ matrix.py }}"; pip list 2>/dev/null | grep -E '^(pandas|pyarrow|numpy) '
+          python -m pytest -q tests/dtale/column_builders 2>&1 | tail -15 | cut -c1-250
+          echo "== new tests on the previous PR code"; git show HEAD~2:dtale/column_builders.py > dtale/column_builders.py; python -m pytest -q tests/dtale/column_builders/test_cleaners.py 2>&1 | tail -8 | cut -c1-250; git checkout -q dtale
+          [ ${{ matrix.py }} = 3.12 ] && pip install -q black flake8 && black --check dtale/column_builders.py tests/dtale/column_builders/test_cleaners.py && flake8 dtale/column_builders.py tests/dtale/column_builders/test_cleaners.py
+          echo "== end"
+  py27:
+    runs-on: ubuntu-latest
+    container: python:2.7
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          set +e
+          pip install -q pandas==0.24.2 six pytest 2>&1 | grep -v DEPREC | tail -2
+          echo "== py27"; python .validation/py27.py; echo "== end"
