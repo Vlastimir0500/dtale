@@ -1,0 +1,29 @@
+name: validate
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [fix-string-cleaners]
+        python: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ matrix.branch }}", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}", cache: pip, cache-dependency-path: requirements*.txt}
+      - run: pip install -q -e ".[tests]" pyarrow black && pip freeze | grep -iE "^(pandas|numpy|scipy)="
+      - name: compare failures with the base commit
+        run: |
+          T="tests/dtale/column_builders tests/dtale/correlations tests/dtale/test_column_analysis.py tests/dtale/test_views.py tests/dtale/test_replacements.py"
+          run() { python -m pytest -q -p no:cacheprovider $T > out.txt 2>&1 || true; grep -E "^(FAILED|ERROR)" out.txt | cut -d" " -f2 | sort > $1; echo "$1: $(tail -1 out.txt)"; }
+          run after.txt
+          C=$(git rev-parse HEAD); git checkout -q HEAD~1; run base.txt; git checkout -q $C
+          echo "NEW FAILURES:"; comm -13 base.txt after.txt | tee new.txt; echo "(end)"; test ! -s new.txt
+      - name: black
+        if: matrix.python == '3.12'
+        run: black --check --diff $(git diff --name-only HEAD~1)
